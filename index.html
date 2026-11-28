@@ -551,7 +551,7 @@ body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;colo
     <div class="brand">
       <div class="brand-mark">✝</div>
       <div class="brand-text">
-        <div class="brand-name">نوتة القلب</div>
+        <div class="brand-name">خدمة اعدادى</div>
         <div class="brand-sub">خدمة إعدادي · السيدة العذراء والأرشيدياكون حبيب جرجس</div>
       </div>
     </div>
@@ -1426,16 +1426,6 @@ async function renderMemberStore(){
   if(!root) return;
   root.innerHTML = 'جاري التحميل...';
   try {
-    const user = safeRead('currentUser', null);
-    if (!user || !user.uid) {
-      root.innerHTML = '<div class="feature-empty">سجّل دخولك الأول.</div>';
-      return;
-    }
-    const userDoc = await db.collection('users').doc(user.uid).get();
-    if (!userDoc.exists) throw new Error('USER_NOT_FOUND');
-    const balance = Number(userDoc.data().points || 0);
-    const balanceEl = $('memberPoints');
-    if (balanceEl) balanceEl.textContent = balance + ' نقطة';
     const snap = await db.collection('products').get();
     if (snap.empty) { root.innerHTML = '<div class="feature-empty">مفيش هدايا دلوقتي.</div>'; return; }
     root.innerHTML = '';
@@ -1443,66 +1433,12 @@ async function renderMemberStore(){
       const d = doc.data();
       const card = document.createElement('div');
       card.className = 'feature-card';
-      const title = document.createElement('h3');
-      title.textContent = d.name || 'هدية';
-      const price = document.createElement('p');
-      price.textContent = `${Number(d.cost || 0)} نقطة`;
-      const buy = document.createElement('button');
-      buy.type = 'button';
-      buy.className = 'btn';
-      buy.style.cssText = 'width:auto;margin-top:10px';
-      buy.textContent = '🛍️ شراء';
-      buy.addEventListener('click', () => purchaseProduct(doc.id, d.name || 'هدية'));
-      card.append(title, price, buy);
+      card.innerHTML = `<h3></h3><p></p>`;
+      card.querySelector('h3').textContent = d.name || 'هدية';
+      card.querySelector('p').textContent = `${d.cost || 0} نقطة`;
       root.appendChild(card);
     });
-  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل المتجر.</div>'; }
-}
-
-async function purchaseProduct(productId, displayedName){
-  const user = safeRead('currentUser', null);
-  if (!user || !user.uid) { alert('سجّل دخولك الأول.'); return; }
-  const userRef = db.collection('users').doc(user.uid);
-  const productRef = db.collection('products').doc(productId);
-  const purchaseRef = db.collection('purchases').doc();
-  try {
-    let purchasedName = displayedName;
-    let purchasedCost = 0;
-    let buyerName = user.name || 'مخدوم';
-    await db.runTransaction(async transaction => {
-      const userSnap = await transaction.get(userRef);
-      const productSnap = await transaction.get(productRef);
-      if (!userSnap.exists || !productSnap.exists) throw new Error('NOT_FOUND');
-      const currentPoints = Number(userSnap.data().points || 0);
-      const product = productSnap.data();
-      const cost = Number(product.cost || 0);
-      if (!Number.isFinite(cost) || cost < 0) throw new Error('INVALID_COST');
-      if (currentPoints < cost) throw new Error('INSUFFICIENT_POINTS');
-      purchasedName = String(product.name || displayedName || 'هدية');
-      purchasedCost = cost;
-      buyerName = String(userSnap.data().name || buyerName);
-      transaction.update(userRef, {points: currentPoints - cost});
-      transaction.set(purchaseRef, {
-        uid: user.uid,
-        userName: buyerName,
-        productId,
-        productName: purchasedName,
-        cost,
-        createdAt: firebase.firestore.FieldValue.serverTimestamp()
-      });
-    });
-    const freshUser = {...user, points: Number((await userRef.get()).data().points || 0)};
-    localStorage.setItem('currentUser', JSON.stringify(freshUser));
-    if ($('memberPoints')) $('memberPoints').textContent = freshUser.points + ' نقطة';
-    alert('تم تأكيد الشراء وخصم النقاط بنجاح. هيفتح واتساب لإرسال الطلب.');
-    const message = `طلب شراء من المتجر%0Aاسم المخدوم: ${encodeURIComponent(buyerName)}%0Aالهدية: ${encodeURIComponent(purchasedName)}%0Aالسعر: ${encodeURIComponent(String(purchasedCost))} نقطة`;
-    window.location.href = `https://wa.me/201228282736?text=${message}`;
-  } catch(e){
-    console.error('Purchase error:', e);
-    if (e.message === 'INSUFFICIENT_POINTS') alert('أنت مش معاك نقاط كفاية لشراء الهدية دي.');
-    else if (e.code === 'permission-denied') alert('الشراء محتاج تحديث قواعد أمان قاعدة البيانات. ابعتلي القواعد قبل التجربة.');
-    else alert('حصلت مشكلة أثناء الشراء. حاول تاني.');
-  }
+  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل الهدايا.</div>'; }
 }
 
 /* ============================================================
