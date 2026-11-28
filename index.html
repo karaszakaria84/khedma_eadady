@@ -1342,7 +1342,7 @@ async function register(){
     const cred = await auth.createUserWithEmailAndPassword(email, user.password);
     await db.collection('users').doc(cred.user.uid).set({
       name: user.name, phone: user.phone, building: user.building, apartment: user.apartment,
-      district: user.district, servant: user.servant, grade: user.grade,
+      district: user.district, servant: user.servant, grade: user.grade, points: 0,
       createdAt: firebase.firestore.FieldValue.serverTimestamp()
     });
     $('loginPhone').value = user.phone;
@@ -1365,6 +1365,7 @@ $('registerButton').addEventListener('click', register);
    ============================================================ */
 function showNote(user){
   if (user && user.isAdmin) { showAdmin(); return; }
+  watchMemberProfile(user.uid);
   $('authPanel').classList.add('hidden');
   $('visualPanel').classList.add('hidden');
   $('adminPage').classList.add('hidden');
@@ -1389,6 +1390,25 @@ function memberSection(section){
   if (section === 'store') renderMemberStore();
   if (section === 'profile') loadMemberProfile();
 }
+let memberProfileUnsubscribe = null;
+
+function watchMemberProfile(uid){
+  if (typeof memberProfileUnsubscribe === 'function') {
+    memberProfileUnsubscribe();
+    memberProfileUnsubscribe = null;
+  }
+  if (!uid) return;
+  // متابعة مباشرة لرصيد الطالب؛ أي نقاط يضيفها الخادم تظهر على الهاتف فورًا.
+  memberProfileUnsubscribe = db.collection('users').doc(uid).onSnapshot(doc => {
+    if (!doc.exists) return;
+    const latestUser = {...doc.data(), uid};
+    localStorage.setItem('currentUser', JSON.stringify(latestUser));
+    loadMemberProfile();
+    const storePanel = $('memberStorePanel');
+    if (storePanel && !storePanel.classList.contains('hidden')) renderMemberStore();
+  }, error => console.error('Member profile sync error:', error));
+}
+
 function loadMemberProfile(){
   const u = safeRead('currentUser', null);
   if (!u) return;
@@ -1431,14 +1451,65 @@ async function renderMemberStore(){
     root.innerHTML = '';
     snap.forEach(doc => {
       const d = doc.data();
+      const cost = Math.max(0, Number(d.cost) || 0);
       const card = document.createElement('div');
       card.className = 'feature-card';
-      card.innerHTML = `<h3></h3><p></p>`;
-      card.querySelector('h3').textContent = d.name || 'هدية';
-      card.querySelector('p').textContent = `${d.cost || 0} نقطة`;
+      const heading = document.createElement('h3');
+      heading.textContent = d.name || 'هدية';
+      const price = document.createElement('p');
+      price.textContent = `${cost} نقطة`;
+      const buy = document.createElement('button');
+      buy.type = 'button';
+      buy.className = 'btn';
+      buy.style.width = 'auto';
+      buy.textContent = '🎁 استبدال الهدية';
+      buy.disabled = cost <= 0;
+      buy.addEventListener('click', () => buyProduct(doc.id, d.name || 'الهدية', cost, buy));
+      card.append(heading, price, buy);
       root.appendChild(card);
     });
   } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل الهدايا.</div>'; }
+}
+
+async function buyProduct(productId, productName, displayedCost, button){
+  const user = safeRead('currentUser', null);
+  if (!user || !user.uid || user.isAdmin) {
+    alert('سجّل دخولك بحساب المخدوم الأول.');
+    return;
+  }
+  if (button) { button.disabled = true; button.textContent = 'جاري الاستبدال...'; }
+  try {
+    const userRef = db.collection('users').doc(user.uid);
+    const productRef = db.collection('products').doc(productId);
+    await db.runTransaction(async transaction => {
+      const userDoc = await transaction.get(userRef);
+      const productDoc = await transaction.get(productRef);
+      if (!userDoc.exists) throw new Error('USER_NOT_FOUND');
+      if (!productDoc.exists) throw new Error('PRODUCT_NOT_FOUND');
+      const liveCost = Number(productDoc.data().cost) || 0;
+      const balance = Number(userDoc.data().points) || 0;
+      if (liveCost <= 0) throw new Error('INVALID_COST');
+      if (balance < liveCost) throw new Error('NOT_ENOUGH_POINTS');
+      transaction.update(userRef, {
+        points: balance - liveCost,
+        pointsUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    alert(`تم استبدال ${productName} بنجاح!`);
+    await renderMemberStore();
+  } catch(e){
+    console.error('Gift purchase error:', e);
+    if (e.message === 'NOT_ENOUGH_POINTS') alert('رصيد نقاطك مش كفاية لشراء الهدية دي.');
+    else if (e.message === 'PRODUCT_NOT_FOUND') alert('الهدية دي مش متاحة دلوقتي.');
+    else if (e.message === 'USER_NOT_FOUND') alert('مش قادرين نلاقي حسابك. سجّل الدخول من جديد.');
+    else if (e.message === 'INVALID_COST') alert('سعر الهدية غير صالح. كلم الخادم.');
+    else alert('تعذر استبدال الهدية. اتأكد من اتصال الإنترنت وصلاحيات قاعدة البيانات.');
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.textContent = '🎁 استبدال الهدية';
+    }
+  }
 }
 
 /* ============================================================
@@ -1514,8 +1585,19 @@ async function awardManualPoints(uid, name){
   const val = Number(prompt(`كام نقطة تحب تضيفها لـ ${name}؟`, '5'));
   if (!val || val <= 0) return;
   try {
-    await db.collection('users').doc(uid).update({ points: firebase.firestore.FieldValue.increment(val) });
+    await db.collection('users').doc(uid).set({
+      points: firebase.firestore.FieldValue.increment(val),
+      pointsUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, {merge:true});
     alert('تمت الإضافة بنجاح.');
+    const selected = $('adminSelectedActions');
+    if (selected) {
+      const info = selected.querySelector('p');
+      if (info) {
+        const fresh = await db.collection('users').doc(uid).get();
+        info.textContent = 'النقاط: ' + Number(fresh.data()?.points || 0);
+      }
+    }
     renderAdminUsers();
   } catch(e){ console.error(e); alert('تعذر إضافة النقاط.'); }
 }
@@ -2075,6 +2157,10 @@ async function confirmAttendance(){
    Logout
    ============================================================ */
 async function logout(){
+  if (typeof memberProfileUnsubscribe === 'function') {
+    memberProfileUnsubscribe();
+    memberProfileUnsubscribe = null;
+  }
   try { await auth.signOut(); } catch(_){}
   localStorage.removeItem('currentUser');
   $('spiritualNotePage').classList.add('hidden');
