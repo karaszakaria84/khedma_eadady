@@ -1479,9 +1479,6 @@ async function buyProduct(productId, productName, displayedCost, button){
   }
   if (button) { button.disabled = true; button.textContent = 'جاري الاستبدال...'; }
 
-  // نفتح نافذة من ضغطة المستخدم نفسها حتى لا يمنع المتصفح فتح واتساب بعد انتهاء العملية.
-  const whatsappWindow = window.open('about:blank', '_blank');
-
   try {
     const userRef = db.collection('users').doc(user.uid);
     const productRef = db.collection('products').doc(productId);
@@ -1520,26 +1517,20 @@ async function buyProduct(productId, productName, displayedCost, button){
     const finalUserName = user.name || 'مخدوم';
     const finalProductName = productName || 'الهدية';
     const whatsappMessage =
-      `طلب استبدال هدية من النوتة الروحية%0A` +
-      `اسم الطالب: ${encodeURIComponent(finalUserName)}%0A` +
-      `الهدية: ${encodeURIComponent(finalProductName)}%0A` +
-      `النقاط المستبدلة: ${encodeURIComponent(String(displayedCost))}%0A` +
+      `طلب استبدال هدية من النوتة الروحية\n` +
+      `اسم الطالب: ${finalUserName}\n` +
+      `الهدية: ${finalProductName}\n` +
+      `النقاط المستبدلة: ${displayedCost}\n` +
       `تم تسجيل عملية الاستبدال على الموقع.`;
-    const whatsappUrl = `https://wa.me/201228282736?text=${whatsappMessage}`;
+    const whatsappUrl =
+      `https://web.whatsapp.com/send?phone=201228282736&text=${encodeURIComponent(whatsappMessage)}`;
 
-    if (whatsappWindow) {
-      whatsappWindow.location.href = whatsappUrl;
-    } else {
-      // لو المتصفح منع النافذة، نعرض رابط واتساب ليضغط عليه المستخدم بنفسه.
-      const openWhatsApp = confirm('تم استبدال الهدية بنجاح. اضغط موافق لفتح واتساب وإرسال تفاصيل الطلب.');
-      if (openWhatsApp) window.location.href = whatsappUrl;
-    }
-
-    alert(`تم استبدال ${finalProductName} بنجاح! افتح واتساب واضغط إرسال لتأكيد الطلب.`);
+    // الانتقال في نفس الصفحة لا يعتمد على السماح بالنوافذ المنبثقة.
+    alert(`تم استبدال ${finalProductName} بنجاح. سيتم فتح واتساب ويب؛ اضغط إرسال داخل واتساب لتأكيد الطلب.`);
+    window.location.assign(whatsappUrl);
     await renderMemberStore();
     if (typeof loadMemberProfile === 'function') loadMemberProfile();
   } catch(e){
-    if (whatsappWindow && !whatsappWindow.closed) whatsappWindow.close();
     console.error('Gift purchase error:', e);
     if (e.message === 'NOT_ENOUGH_POINTS') alert('رصيد نقاطك مش كفاية لشراء الهدية دي.');
     else if (e.message === 'PRODUCT_NOT_FOUND') alert('الهدية دي مش متاحة دلوقتي.');
