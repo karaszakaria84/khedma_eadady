@@ -530,6 +530,16 @@ body.dark-mode ::-webkit-scrollbar-thumb{background:var(--sand-500);background-c
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* أزرار حذف الأخبار والهدايا في لوحة الأدمن */
+.admin-content-card{display:flex;align-items:center;gap:14px}
+.admin-content-card-body{flex:1;min-width:0}
+.admin-content-card-body h3{margin-top:0}
+.admin-content-card-body p{margin-bottom:0}
+.admin-delete-button{flex:0 0 42px;width:42px;height:42px;border:1px solid #f1caca;border-radius:12px;background:#fff5f5;color:#b42318;font-size:19px;cursor:pointer;display:grid;place-items:center;transition:background .2s,transform .2s}
+.admin-delete-button:hover{background:#ffe4e4;transform:scale(1.05)}
+body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;color:#ffb4ad}
+
 </style>
 </head>
 
@@ -1416,6 +1426,16 @@ async function renderMemberStore(){
   if(!root) return;
   root.innerHTML = 'جاري التحميل...';
   try {
+    const user = safeRead('currentUser', null);
+    if (!user || !user.uid) {
+      root.innerHTML = '<div class="feature-empty">سجّل دخولك الأول.</div>';
+      return;
+    }
+    const userDoc = await db.collection('users').doc(user.uid).get();
+    if (!userDoc.exists) throw new Error('USER_NOT_FOUND');
+    const balance = Number(userDoc.data().points || 0);
+    const balanceEl = $('memberPoints');
+    if (balanceEl) balanceEl.textContent = balance + ' نقطة';
     const snap = await db.collection('products').get();
     if (snap.empty) { root.innerHTML = '<div class="feature-empty">مفيش هدايا دلوقتي.</div>'; return; }
     root.innerHTML = '';
@@ -1423,12 +1443,66 @@ async function renderMemberStore(){
       const d = doc.data();
       const card = document.createElement('div');
       card.className = 'feature-card';
-      card.innerHTML = `<h3></h3><p></p>`;
-      card.querySelector('h3').textContent = d.name || 'هدية';
-      card.querySelector('p').textContent = `${d.cost || 0} نقطة`;
+      const title = document.createElement('h3');
+      title.textContent = d.name || 'هدية';
+      const price = document.createElement('p');
+      price.textContent = `${Number(d.cost || 0)} نقطة`;
+      const buy = document.createElement('button');
+      buy.type = 'button';
+      buy.className = 'btn';
+      buy.style.cssText = 'width:auto;margin-top:10px';
+      buy.textContent = '🛍️ شراء';
+      buy.addEventListener('click', () => purchaseProduct(doc.id, d.name || 'هدية'));
+      card.append(title, price, buy);
       root.appendChild(card);
     });
-  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل الهدايا.</div>'; }
+  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل المتجر.</div>'; }
+}
+
+async function purchaseProduct(productId, displayedName){
+  const user = safeRead('currentUser', null);
+  if (!user || !user.uid) { alert('سجّل دخولك الأول.'); return; }
+  const userRef = db.collection('users').doc(user.uid);
+  const productRef = db.collection('products').doc(productId);
+  const purchaseRef = db.collection('purchases').doc();
+  try {
+    let purchasedName = displayedName;
+    let purchasedCost = 0;
+    let buyerName = user.name || 'مخدوم';
+    await db.runTransaction(async transaction => {
+      const userSnap = await transaction.get(userRef);
+      const productSnap = await transaction.get(productRef);
+      if (!userSnap.exists || !productSnap.exists) throw new Error('NOT_FOUND');
+      const currentPoints = Number(userSnap.data().points || 0);
+      const product = productSnap.data();
+      const cost = Number(product.cost || 0);
+      if (!Number.isFinite(cost) || cost < 0) throw new Error('INVALID_COST');
+      if (currentPoints < cost) throw new Error('INSUFFICIENT_POINTS');
+      purchasedName = String(product.name || displayedName || 'هدية');
+      purchasedCost = cost;
+      buyerName = String(userSnap.data().name || buyerName);
+      transaction.update(userRef, {points: currentPoints - cost});
+      transaction.set(purchaseRef, {
+        uid: user.uid,
+        userName: buyerName,
+        productId,
+        productName: purchasedName,
+        cost,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    const freshUser = {...user, points: Number((await userRef.get()).data().points || 0)};
+    localStorage.setItem('currentUser', JSON.stringify(freshUser));
+    if ($('memberPoints')) $('memberPoints').textContent = freshUser.points + ' نقطة';
+    alert('تم تأكيد الشراء وخصم النقاط بنجاح. هيفتح واتساب لإرسال الطلب.');
+    const message = `طلب شراء من المتجر%0Aاسم المخدوم: ${encodeURIComponent(buyerName)}%0Aالهدية: ${encodeURIComponent(purchasedName)}%0Aالسعر: ${encodeURIComponent(String(purchasedCost))} نقطة`;
+    window.location.href = `https://wa.me/201228282736?text=${message}`;
+  } catch(e){
+    console.error('Purchase error:', e);
+    if (e.message === 'INSUFFICIENT_POINTS') alert('أنت مش معاك نقاط كفاية لشراء الهدية دي.');
+    else if (e.code === 'permission-denied') alert('الشراء محتاج تحديث قواعد أمان قاعدة البيانات. ابعتلي القواعد قبل التجربة.');
+    else alert('حصلت مشكلة أثناء الشراء. حاول تاني.');
+  }
 }
 
 /* ============================================================
@@ -1522,14 +1596,39 @@ async function renderAdminNews(){
     snap.forEach(doc => {
       const d = doc.data();
       const card = document.createElement('div');
-      card.className = 'feature-card';
-      card.innerHTML = `<h3></h3><p></p>`;
-      card.querySelector('h3').textContent = d.title || 'خبر';
-      card.querySelector('p').textContent = d.body || '';
+      card.className = 'feature-card admin-content-card';
+      const content = document.createElement('div');
+      content.className = 'admin-content-card-body';
+      const heading = document.createElement('h3');
+      heading.textContent = d.title || 'خبر';
+      const body = document.createElement('p');
+      body.textContent = d.body || '';
+      content.append(heading, body);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'admin-delete-button';
+      remove.textContent = '🗑️';
+      remove.title = 'حذف الخبر';
+      remove.setAttribute('aria-label', 'حذف الخبر');
+      remove.addEventListener('click', () => deleteAdminContent('news', doc.id, 'الخبر'));
+      card.append(content, remove);
       root.appendChild(card);
     });
-  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر التحميل.</div>'; }
+  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل الأخبار.</div>'; }
 }
+async function deleteAdminContent(collectionName, docId, itemLabel){
+  if (!['news', 'products'].includes(collectionName)) return;
+  if (!confirm(`هل أنت متأكد إنك عايز تمسح ${itemLabel}؟`)) return;
+  try {
+    await db.collection(collectionName).doc(docId).delete();
+    if (collectionName === 'news') await renderAdminNews();
+    if (collectionName === 'products') await renderAdminStore();
+  } catch(e){
+    console.error(e);
+    alert(`تعذر حذف ${itemLabel}. تأكد إنك مسجل دخول بحساب أدمن عنده صلاحية الحذف.`);
+  }
+}
+
 async function addNews(){
   const title = prompt('عنوان الخبر:'); if (!title) return;
   const body = prompt('نص الخبر:'); if (!body) return;
@@ -1551,13 +1650,25 @@ async function renderAdminStore(){
     snap.forEach(doc => {
       const d = doc.data();
       const card = document.createElement('div');
-      card.className = 'feature-card';
-      card.innerHTML = `<h3></h3><p></p>`;
-      card.querySelector('h3').textContent = d.name || 'هدية';
-      card.querySelector('p').textContent = `${d.cost || 0} نقطة`;
+      card.className = 'feature-card admin-content-card';
+      const content = document.createElement('div');
+      content.className = 'admin-content-card-body';
+      const heading = document.createElement('h3');
+      heading.textContent = d.name || 'هدية';
+      const body = document.createElement('p');
+      body.textContent = `${d.cost || 0} نقطة`;
+      content.append(heading, body);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'admin-delete-button';
+      remove.textContent = '🗑️';
+      remove.title = 'حذف الهدية';
+      remove.setAttribute('aria-label', 'حذف الهدية');
+      remove.addEventListener('click', () => deleteAdminContent('products', doc.id, 'الهدية'));
+      card.append(content, remove);
       root.appendChild(card);
     });
-  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر التحميل.</div>'; }
+  } catch(e){ console.error(e); root.innerHTML = '<div class="feature-empty">تعذر تحميل الهدايا.</div>'; }
 }
 async function addProduct(){
   const name = prompt('اسم الهدية:'); if (!name) return;
