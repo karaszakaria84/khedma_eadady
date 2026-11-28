@@ -1478,32 +1478,52 @@ async function buyProduct(productId, productName, displayedCost, button){
     return;
   }
   if (button) { button.disabled = true; button.textContent = 'جاري الاستبدال...'; }
+
   try {
     const userRef = db.collection('users').doc(user.uid);
     const productRef = db.collection('products').doc(productId);
+    // لازم مستند الشراء يتعمل في نفس العملية الذرية مع خصم النقاط
+    // لأن قواعد Firestore بتتحقق من getAfter() في مجموعة purchases.
+    const purchaseRef = db.collection('purchases').doc();
+
     await db.runTransaction(async transaction => {
       const userDoc = await transaction.get(userRef);
       const productDoc = await transaction.get(productRef);
+
       if (!userDoc.exists) throw new Error('USER_NOT_FOUND');
       if (!productDoc.exists) throw new Error('PRODUCT_NOT_FOUND');
-      const liveCost = Number(productDoc.data().cost) || 0;
+
+      const productData = productDoc.data();
+      const liveCost = Number(productData.cost);
       const balance = Number(userDoc.data().points) || 0;
-      if (liveCost <= 0) throw new Error('INVALID_COST');
+
+      if (!Number.isFinite(liveCost) || liveCost <= 0) throw new Error('INVALID_COST');
       if (balance < liveCost) throw new Error('NOT_ENOUGH_POINTS');
-      transaction.update(userRef, {
-        points: balance - liveCost,
-        pointsUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
+
+      // قواعد users تسمح بتغيير points فقط؛ لا نرسل pointsUpdatedAt هنا.
+      transaction.update(userRef, { points: balance - liveCost });
+
+      // قواعد purchases تشترط تسجيل عملية الشراء مع الخصم في نفس الـ transaction.
+      transaction.set(purchaseRef, {
+        uid: user.uid,
+        userName: userDoc.data().name || user.name || 'مخدوم',
+        productId: productId,
+        productName: productData.name || productName || 'هدية',
+        cost: liveCost,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
       });
     });
-    alert(`تم استبدال ${productName} بنجاح!`);
+
+    alert(`تم استبدال ${productName || 'الهدية'} بنجاح!`);
     await renderMemberStore();
+    if (typeof loadMemberProfile === 'function') loadMemberProfile();
   } catch(e){
     console.error('Gift purchase error:', e);
     if (e.message === 'NOT_ENOUGH_POINTS') alert('رصيد نقاطك مش كفاية لشراء الهدية دي.');
     else if (e.message === 'PRODUCT_NOT_FOUND') alert('الهدية دي مش متاحة دلوقتي.');
     else if (e.message === 'USER_NOT_FOUND') alert('مش قادرين نلاقي حسابك. سجّل الدخول من جديد.');
     else if (e.message === 'INVALID_COST') alert('سعر الهدية غير صالح. كلم الخادم.');
-    else alert('تعذر استبدال الهدية. اتأكد من اتصال الإنترنت وصلاحيات قاعدة البيانات.');
+    else alert('تعذر استبدال الهدية. راجع اتصال الإنترنت وصلاحيات قاعدة البيانات.');
   } finally {
     if (button && button.isConnected) {
       button.disabled = false;
