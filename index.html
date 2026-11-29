@@ -336,9 +336,18 @@ h1{font-size:26px;line-height:1.35;color:var(--teal-700);margin:0 0 8px;letter-s
 .profile-notifications-title{margin:24px 0 14px;padding-top:20px;border-top:1px solid var(--line-soft);font-size:17px;color:var(--teal-700)}
 
 .points-pill{display:inline-flex;align-items:center;gap:4px;background:linear-gradient(135deg,var(--sand-200),var(--sand-300));color:var(--sand-700);padding:6px 12px;border-radius:var(--r-pill);font-weight:800;font-size:12px;border:1px solid var(--sand-400);box-shadow:var(--sh-xs)}
-.notification-item{padding:12px 14px;border-bottom:1px solid var(--line-soft);font-size:13px;transition:background var(--dur-fast) var(--ease)}
+.notification-item{padding:14px 15px;border:1px solid var(--line-soft);border-radius:var(--r-sm);font-size:13px;transition:background var(--dur-fast) var(--ease);margin:10px 0;background:#fffefa}
 .notification-item:hover{background:var(--ivory-100)}
-.notification-item:last-child{border-bottom:0}
+.notification-item:last-child{border-bottom:1px solid var(--line-soft)}
+.notification-item.unread{border-right:4px solid var(--sand-500);background:linear-gradient(145deg,#fffdf6,#f8f2e4)}
+.notification-item p{margin:5px 0;color:var(--ink-500);line-height:1.8}
+.notification-item small{color:var(--ink-300);font-size:11px}
+.notification-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
+.notification-read-button{border:1px solid var(--line);border-radius:var(--r-pill);padding:7px 12px;color:var(--teal-700);background:var(--ivory-100);font-size:11px;font-weight:800;cursor:pointer}
+.notification-read-button:hover{border-color:var(--sand-400);background:var(--sand-200)}
+body.dark-mode .notification-item{background:linear-gradient(145deg,#1f2e27,#18251f);border-color:var(--line)}
+body.dark-mode .notification-item.unread{background:linear-gradient(145deg,#2d2a20,#24271f);border-right-color:var(--sand-500)}
+body.dark-mode .notification-read-button{background:#263831;color:var(--ink-900);border-color:var(--line)}
 
 /* ============ ATTENDANCE ============ */
 .attendance-page{padding:0!important;margin:12px 0!important;overflow:hidden;background:var(--ivory-100);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--sh-xl);animation:fadeUp var(--dur) var(--ease)}
@@ -577,7 +586,7 @@ body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;colo
         <p id="dailyVerseNote">خصّص دقايق هادية لربنا،<br>والنمو بيبدأ بخطوة صغيرة.</p>
       </div>
       <div class="visual-foot">
-        <span>العبور الجديدة · كنيسة السيدة العذراء</span>
+        <span>العبور الجديدة · كنيسة السيدة العذراء مريم والارشى دياكون حبيب جرجس</span>
       </div>
     </aside>
 
@@ -610,7 +619,7 @@ body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;colo
       <div id="registerPage" class="auth-form hidden">
         <div class="auth-head">
           <div class="auth-icon">🌿</div>
-          <h1>أهلاً بيك في العيلة</h1>
+          <h1>أهلاً بيك في الخدمة</h1>
           <p class="intro">املأ بياناتك، وابدأ رحلتك معانا.</p>
         </div>
         <div id="registerError" class="toast hidden" role="alert"></div>
@@ -1366,6 +1375,7 @@ $('registerButton').addEventListener('click', register);
 function showNote(user){
   if (user && user.isAdmin) { showAdmin(); return; }
   watchMemberProfile(user.uid);
+  watchMemberNotifications(user.uid);
   $('authPanel').classList.add('hidden');
   $('visualPanel').classList.add('hidden');
   $('adminPage').classList.add('hidden');
@@ -1391,6 +1401,142 @@ function memberSection(section){
   if (section === 'profile') loadMemberProfile();
 }
 let memberProfileUnsubscribe = null;
+let memberNotificationsUnsubscribe = null;
+
+// إنشاء إشعار لمخدوم واحد. القواعد تسمح للمدير أو للمخدوم نفسه بالإنشاء.
+async function createMemberNotification(uid, notification){
+  if (!uid) return;
+  const safeNotification = {
+    title: String(notification.title || 'إشعار جديد').slice(0, 120),
+    message: String(notification.message || '').slice(0, 1000),
+    type: String(notification.type || 'general').slice(0, 40),
+    read: false,
+    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  };
+  await db.collection('users').doc(uid)
+    .collection('notifications').add(safeNotification);
+}
+
+// إرسال إشعار لكل المخدومين عند إضافة خبر أو هدية.
+async function notifyAllMembers(notification){
+  const usersSnap = await db.collection('users').get();
+  const userDocs = usersSnap.docs;
+  for (let start = 0; start < userDocs.length; start += 400) {
+    const batch = db.batch();
+    const chunk = userDocs.slice(start, start + 400);
+    chunk.forEach(userDoc => {
+      const ref = db.collection('users').doc(userDoc.id)
+        .collection('notifications').doc();
+      batch.set(ref, {
+        title: String(notification.title || 'إشعار جديد').slice(0, 120),
+        message: String(notification.message || '').slice(0, 1000),
+        type: String(notification.type || 'general').slice(0, 40),
+        read: false,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    await batch.commit();
+  }
+}
+
+function watchMemberNotifications(uid){
+  if (typeof memberNotificationsUnsubscribe === 'function') {
+    memberNotificationsUnsubscribe();
+    memberNotificationsUnsubscribe = null;
+  }
+  const root = $('memberNotifications');
+  if (!uid || !root) return;
+
+  root.textContent = 'جاري تحميل إشعاراتك...';
+  memberNotificationsUnsubscribe = db.collection('users').doc(uid)
+    .collection('notifications')
+    .orderBy('createdAt', 'desc')
+    .limit(30)
+    .onSnapshot(snapshot => {
+      root.innerHTML = '';
+      if (snapshot.empty) {
+        root.innerHTML = '<div class="feature-empty">مفيش إشعارات جديدة دلوقتي 🌿</div>';
+        return;
+      }
+
+      const unreadCount = snapshot.docs.filter(doc => doc.data().read !== true).length;
+      const actions = document.createElement('div');
+      actions.className = 'notification-actions';
+      const count = document.createElement('span');
+      count.className = 'feature-meta';
+      count.textContent = unreadCount
+        ? `عندك ${unreadCount} إشعار غير مقروء`
+        : 'كل إشعاراتك مقروءة';
+      actions.appendChild(count);
+
+      if (unreadCount) {
+        const readAll = document.createElement('button');
+        readAll.type = 'button';
+        readAll.className = 'notification-read-button';
+        readAll.textContent = 'تعليم الكل كمقروء';
+        readAll.addEventListener('click', () => markAllNotificationsRead(uid, snapshot.docs));
+        actions.appendChild(readAll);
+      }
+      root.appendChild(actions);
+
+      snapshot.docs.forEach(doc => {
+        const data = doc.data();
+        const item = document.createElement('article');
+        item.className = 'notification-item' + (data.read === true ? '' : ' unread');
+
+        const heading = document.createElement('strong');
+        heading.textContent = data.title || 'إشعار';
+        const message = document.createElement('p');
+        message.textContent = data.message || '';
+        const meta = document.createElement('small');
+        const date = data.createdAt && data.createdAt.toDate
+          ? data.createdAt.toDate().toLocaleString('ar-EG')
+          : 'حديثًا';
+        meta.textContent = date;
+        item.append(heading, message, meta);
+
+        if (data.read !== true) {
+          const readButton = document.createElement('button');
+          readButton.type = 'button';
+          readButton.className = 'notification-read-button';
+          readButton.style.marginRight = '10px';
+          readButton.textContent = 'تعليم كمقروء';
+          readButton.addEventListener('click', () => markNotificationRead(uid, doc.id));
+          item.appendChild(readButton);
+        }
+        root.appendChild(item);
+      });
+    }, error => {
+      console.error('Notifications listener error:', error);
+      root.innerHTML = '<div class="feature-empty">تعذر تحميل الإشعارات حاليًا.</div>';
+    });
+}
+
+async function markNotificationRead(uid, notificationId){
+  try {
+    await db.collection('users').doc(uid)
+      .collection('notifications').doc(notificationId).update({read: true});
+  } catch(e) {
+    console.error('Mark notification read error:', e);
+    alert('تعذر تحديث حالة الإشعار.');
+  }
+}
+
+async function markAllNotificationsRead(uid, docs){
+  try {
+    const unreadDocs = docs.filter(doc => doc.data().read !== true);
+    for (let start = 0; start < unreadDocs.length; start += 400) {
+      const batch = db.batch();
+      unreadDocs.slice(start, start + 400).forEach(doc => {
+        batch.update(doc.ref, {read: true});
+      });
+      await batch.commit();
+    }
+  } catch(e) {
+    console.error('Mark all notifications read error:', e);
+    alert('تعذر تحديث الإشعارات.');
+  }
+}
 
 function watchMemberProfile(uid){
   if (typeof memberProfileUnsubscribe === 'function') {
@@ -1516,6 +1662,15 @@ async function buyProduct(productId, productName, displayedCost, button){
 
     const finalUserName = user.name || 'مخدوم';
     const finalProductName = productName || 'الهدية';
+    try {
+      await createMemberNotification(user.uid, {
+        title: '⭐ النقاط قلت',
+        message: `تم خصم ${displayedCost} نقطة بسبب استبدال هدية: ${finalProductName}.`,
+        type: 'points_deducted'
+      });
+    } catch(notificationError) {
+      console.warn('Redemption notification could not be created:', notificationError);
+    }
     const whatsappMessage =
       `طلب استبدال هدية من النوتة الروحية\n` +
       `اسم الطالب: ${finalUserName}\n` +
@@ -1622,6 +1777,15 @@ async function awardManualPoints(uid, name){
       points: firebase.firestore.FieldValue.increment(val),
       pointsUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
     }, {merge:true});
+    try {
+      await createMemberNotification(uid, {
+        title: '⭐ نقاطك زادت',
+        message: `تم إضافة ${val} نقطة إلى رصيدك بواسطة الخادم.`,
+        type: 'points_added'
+      });
+    } catch(notificationError) {
+      console.warn('Points notification could not be created:', notificationError);
+    }
     alert('تمت الإضافة بنجاح.');
     const selected = $('adminSelectedActions');
     if (selected) {
@@ -1685,6 +1849,16 @@ async function addNews(){
   const body = prompt('نص الخبر:'); if (!body) return;
   try {
     await db.collection('news').add({ title, body, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    try {
+      await notifyAllMembers({
+        title: '📢 خبر جديد في أخبار الخدمة',
+        message: title,
+        type: 'new_news'
+      });
+    } catch(notificationError) {
+      console.warn('News notifications could not be sent:', notificationError);
+      alert('تم إضافة الخبر، لكن تعذر إنشاء إشعاراته.');
+    }
     renderAdminNews();
   } catch(e){ console.error(e); alert('تعذر الإضافة.'); }
 }
@@ -1726,6 +1900,16 @@ async function addProduct(){
   const cost = Number(prompt('السعر بالنقاط:')); if (!cost) return;
   try {
     await db.collection('products').add({ name, cost, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    try {
+      await notifyAllMembers({
+        title: '🎁 هدية جديدة في المتجر',
+        message: `تمت إضافة هدية جديدة: ${name} — السعر ${cost} نقطة.`,
+        type: 'new_gift'
+      });
+    } catch(notificationError) {
+      console.warn('Gift notifications could not be sent:', notificationError);
+      alert('تمت إضافة الهدية، لكن تعذر إنشاء إشعاراتها.');
+    }
     renderAdminStore();
   } catch(e){ console.error(e); alert('تعذر الإضافة.'); }
 }
@@ -2193,6 +2377,10 @@ async function logout(){
   if (typeof memberProfileUnsubscribe === 'function') {
     memberProfileUnsubscribe();
     memberProfileUnsubscribe = null;
+  }
+  if (typeof memberNotificationsUnsubscribe === 'function') {
+    memberNotificationsUnsubscribe();
+    memberNotificationsUnsubscribe = null;
   }
   try { await auth.signOut(); } catch(_){}
   localStorage.removeItem('currentUser');
