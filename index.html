@@ -771,11 +771,6 @@ body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;colo
               </div>
             </div>
             <h3 class="profile-notifications-title">🔔 إشعاراتي</h3>
-            <div class="feature-card" style="margin-bottom:14px">
-              <p style="margin-top:0">فعّل إشعارات الموبايل علشان توصلك أخبار الخدمة والهدايا وتحديثات النقاط على الجهاز ده.</p>
-              <button class="btn" type="button" id="enablePushButton" onclick="enablePushNotifications()">🔔 تفعيل إشعارات الموبايل</button>
-              <p id="pushNotificationStatus" class="feature-meta" role="status" style="margin-bottom:0">الإشعارات غير مفعّلة على هذا الجهاز.</p>
-            </div>
             <div id="memberNotifications" class="admin-section-content">افتح الصفحة لعرض إشعاراتك.</div>
           </section>
 
@@ -1050,7 +1045,6 @@ body.dark-mode .admin-delete-button{background:#3a2424;border-color:#704040;colo
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
 
 <script>
 /* ============================================================
@@ -1382,12 +1376,6 @@ function showNote(user){
   if (user && user.isAdmin) { showAdmin(); return; }
   watchMemberProfile(user.uid);
   watchMemberNotifications(user.uid);
-  const pushStatus = $('pushNotificationStatus');
-  if(pushStatus){
-    pushStatus.textContent = localStorage.getItem('fcmToken::' + user.uid)
-      ? 'إشعارات الموبايل مفعّلة على هذا الجهاز ✅'
-      : 'الإشعارات غير مفعّلة على هذا الجهاز.';
-  }
   $('authPanel').classList.add('hidden');
   $('visualPanel').classList.add('hidden');
   $('adminPage').classList.add('hidden');
@@ -1414,73 +1402,6 @@ function memberSection(section){
 }
 let memberProfileUnsubscribe = null;
 let memberNotificationsUnsubscribe = null;
-
-const FCM_VAPID_PUBLIC_KEY = 'BL5wE5wMpcOvAgh0P0uUa7xvJ7CJ0H2Yq3N4C2PFIX0SAoe_No7BC71NTkkMtrJl_Zua8S0yJEDPuPozpeF71qQ';
-
-// طلب الإذن يتم فقط بعد ضغط المخدوم على زر التفعيل.
-async function enablePushNotifications(){
-  const user = safeRead('currentUser', null);
-  const status = $('pushNotificationStatus');
-  const button = $('enablePushButton');
-  const setStatus = message => { if(status) status.textContent = message; };
-
-  if(!user || !user.uid || user.isAdmin || !auth.currentUser || auth.currentUser.uid !== user.uid){
-    setStatus('سجّل دخولك بحساب المخدوم لتفعيل الإشعارات.');
-    return;
-  }
-  if(!('serviceWorker' in navigator) || !('Notification' in window)){
-    setStatus('المتصفح ده لا يدعم إشعارات الويب. جرّب Chrome على Android.');
-    return;
-  }
-  if(!firebase.messaging || !(await firebase.messaging.isSupported())){
-    setStatus('إشعارات الويب غير مدعومة على المتصفح أو الجهاز ده.');
-    return;
-  }
-
-  try{
-    if(button){ button.disabled = true; button.textContent = 'جاري التفعيل...'; }
-    const permission = await Notification.requestPermission();
-    if(permission !== 'granted'){
-      setStatus('لم يتم السماح بالإشعارات. غيّر إذن الإشعارات من إعدادات المتصفح.');
-      return;
-    }
-    const registration = await navigator.serviceWorker.register('./firebase-messaging-sw.js');
-    const messaging = firebase.messaging();
-    const token = await messaging.getToken({
-      vapidKey: FCM_VAPID_PUBLIC_KEY,
-      serviceWorkerRegistration: registration
-    });
-    if(!token) throw new Error('FCM token was not returned');
-
-    await db.collection('users').doc(user.uid)
-      .collection('fcmTokens').doc(encodeURIComponent(token)).set({
-        token,
-        platform: /iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'ios-web' : 'web',
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      }, {merge:true});
-
-    localStorage.setItem('fcmToken::' + user.uid, token);
-    setStatus('تم تفعيل إشعارات الموبايل على الجهاز ده بنجاح ✅');
-  }catch(error){
-    console.error('Enable push notifications error:', error);
-    setStatus('تعذر تفعيل الإشعارات. تأكد من نشر ملف استقبال الإشعارات وإعداد Firebase.');
-  }finally{
-    if(button){ button.disabled = false; button.textContent = '🔔 تفعيل إشعارات الموبايل'; }
-  }
-}
-
-async function removeThisDevicePushToken(user){
-  if(!user || !user.uid || user.isAdmin) return;
-  const token = localStorage.getItem('fcmToken::' + user.uid);
-  if(!token) return;
-  try{
-    await db.collection('users').doc(user.uid)
-      .collection('fcmTokens').doc(encodeURIComponent(token)).delete();
-  }catch(error){
-    console.warn('Could not remove this device FCM token:', error);
-  }
-  localStorage.removeItem('fcmToken::' + user.uid);
-}
 
 // إنشاء إشعار لمخدوم واحد. القواعد تسمح للمدير أو للمخدوم نفسه بالإنشاء.
 async function createMemberNotification(uid, notification){
@@ -2453,8 +2374,6 @@ async function confirmAttendance(){
    Logout
    ============================================================ */
 async function logout(){
-  const leavingUser = safeRead('currentUser', null);
-  await removeThisDevicePushToken(leavingUser);
   if (typeof memberProfileUnsubscribe === 'function') {
     memberProfileUnsubscribe();
     memberProfileUnsubscribe = null;
